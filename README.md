@@ -36,9 +36,23 @@ brew migrate --cask solarhell/tap/go2shell
 
 ## Development
 
-The cask files in `Casks/` are the source of truth. Release automation in the
-upstream repository only rewrites the `version` and `sha256` stanzas — anything
-else you edit here is preserved.
+The cask files in `Casks/` are the source of truth. The
+[`Sync go2shell`](.github/workflows/sync-go2shell.yml) workflow runs hourly,
+picks up the latest [solarhell/go2shell](https://github.com/solarhell/go2shell/releases)
+release and rewrites only the `version` and `sha256` stanzas — anything else you
+edit here is preserved. It runs the same checks as CI before pushing, and needs
+no stored credentials: public releases are read anonymously and the commit is
+pushed with this repository's own `GITHUB_TOKEN`.
+
+To sync right after a release instead of waiting for the next run:
+
+```sh
+gh workflow run sync-go2shell.yml -R solarhell/homebrew-tap
+```
+
+Add `-f force=true` to run the full update path (Homebrew setup, checks and a
+push dry-run) even when the cask is already current — useful for verifying the
+workflow itself.
 
 Every push and pull request runs `brew style`, `brew audit` (both architectures),
 and a consistency check on `cask_renames.json`. To run the same checks locally:

@@ -1,0 +1,170 @@
+name: Sync go2shell
+
+# 由 tap 自己拉取 solarhell/go2shell 的最新 Release 并更新 cask。
+# 上游仓库不需要持有任何能写本仓库的凭据：读取公开 Release 无需认证，
+# 推送只用本仓库运行时自动发放、任务结束即失效的 GITHUB_TOKEN。
+#
+# 发版后想立即同步：gh workflow run sync-go2shell.yml -R solarhell/homebrew-tap
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "版本相同也走完整更新流程（检查 + 推送凭据 dry-run），用于验证 workflow"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: solarhell/go2shell
+  CASK: Casks/solarhell-go2shell.rb
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # 仅用于下方 keepalive：公开仓库 60 天无活动会自动停用定时任务
+      actions: write
+    outputs:
+      update: ${{ steps.check.outputs.update }}
+      version: ${{ steps.check.outputs.version }}
+      sha_arm: ${{ steps.check.outputs.sha_arm }}
+      sha_intel: ${{ steps.check.outputs.sha_intel }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Keep schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sync-go2shell.yml/enable" || true
+
+      - name: Compare latest release with cask
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+
+          # releases/latest 不含 draft 和 prerelease
+          TAG=$(gh api "repos/${UPSTREAM}/releases/latest" --jq .tag_name)
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected tag format: $TAG"
+            exit 1
+          fi
+          LATEST="${TAG#v}"
+          CURRENT=$(sed -nE 's/^[[:space:]]*version[[:space:]]+"([^"]+)".*/\1/p' "$CASK" | head -n 1)
+          echo "Latest release: $LATEST, cask: $CURRENT"
+
+          NEWEST=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
+          if [[ "$FORCE" == "true" ]]; then
+            echo "::notice::force=true, running the full update path for ${LATEST}"
+          elif [[ "$LATEST" == "$CURRENT" || "$NEWEST" != "$LATEST" ]]; then
+            echo "Cask is up to date"
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Release 先于构建产物创建；产物未上传完时跳过，等下一轮
+          BASE="https://github.com/${UPSTREAM}/releases/download/${TAG}"
+          if ! SHA_ARM=$(curl -fsSL "${BASE}/go2shell-macOS-arm64.zip.sha256") ||
+             ! SHA_INTEL=$(curl -fsSL "${BASE}/go2shell-macOS-x86_64.zip.sha256"); then
+            echo "::notice::${TAG} assets are not uploaded yet, will retry on the next run"
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          SHA_ARM=$(printf '%s' "$SHA_ARM" | tr -d '[:space:]')
+          SHA_INTEL=$(printf '%s' "$SHA_INTEL" | tr -d '[:space:]')
+          for sha in "$SHA_ARM" "$SHA_INTEL"; do
+            if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid checksum: $sha"
+              exit 1
+            fi
+          done
+
+          {
+            echo "update=true"
+            echo "version=$LATEST"
+            echo "sha_arm=$SHA_ARM"
+            echo "sha_intel=$SHA_INTEL"
+          } >> "$GITHUB_OUTPUT"
+
+  update:
+    needs: check
+    if: needs.check.outputs.update == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      # 不单独 actions/checkout：本仓库是 tap，setup-homebrew 会清空工作目录、自行拉取并
+      # checkout 默认分支（之前的改动和 checkout 保存的凭据都会丢失）。
+      # token 会写入全局 git 配置，供最后一步 git push 认证。
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@1f8e202ffddf94def7f42f6fa3a482e821489f9c # 2026.07.10.1
+        with:
+          token: ${{ github.token }}
+
+      - name: Rewrite version and checksums
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA_ARM: ${{ needs.check.outputs.sha_arm }}
+          SHA_INTEL: ${{ needs.check.outputs.sha_intel }}
+        run: |
+          set -euo pipefail
+          # cask 文件是唯一事实来源：只改 version 和两个 sha256，其余内容保持手工维护
+          python3 - "$CASK" <<'PY'
+          import os
+          import re
+          import sys
+
+          path = sys.argv[1]
+
+          def rewrite(text, pattern, value, what):
+              new, count = re.subn(pattern, lambda m: m.group(1) + value + m.group(2), text, count=1, flags=re.M)
+              if count != 1:
+                  sys.exit(f"error: could not update {what} in {path}; the cask layout changed, update this workflow")
+              return new
+
+          src = open(path, encoding="utf-8").read()
+          src = rewrite(src, r'^(\s*version\s+")[^"]*(")', os.environ["VERSION"], "version")
+          src = rewrite(src, r'^(\s*sha256\s+arm:\s+")[0-9a-fA-F]{64}(")', os.environ["SHA_ARM"], "arm sha256")
+          src = rewrite(src, r'^(\s*intel:\s+")[0-9a-fA-F]{64}(")', os.environ["SHA_INTEL"], "intel sha256")
+          open(path, "w", encoding="utf-8").write(src)
+          PY
+          git diff
+
+      # GITHUB_TOKEN 的推送不会触发 ci.yml，所以与 CI 相同的检查在推送前跑完
+      - name: Validate cask_renames.json
+        run: python3 .github/scripts/validate_renames.py
+
+      - name: brew style
+        run: brew style solarhell/tap
+
+      - name: brew audit (arm)
+        run: brew audit --cask --tap solarhell/tap --arch=arm
+
+      - name: brew audit (intel)
+        run: brew audit --cask --tap solarhell/tap --arch=intel
+
+      - name: Commit and push
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- "$CASK"; then
+            # 只会在 force 运行时出现：没有改动，用 dry-run 验证推送凭据可用
+            echo "Cask unchanged, verifying push credentials only"
+            git push --dry-run origin HEAD
+            exit 0
+          fi
+          git add "$CASK"
+          git commit -m "Update go2shell to v${VERSION}"
+          git push origin HEAD
