@@ -54,6 +54,17 @@ Add `-f force=true` to run the full update path (Homebrew setup, checks and a
 push dry-run) even when the cask is already current — useful for verifying the
 workflow itself.
 
+GitHub automatically disables scheduled workflows in public repositories after
+60 days without repository activity. Each run calls the workflow's `enable`
+endpoint to keep the schedule alive. If it does get disabled anyway, GitHub sends
+an email; re-enable it from the Actions page (**Enable workflow**) or with:
+
+```sh
+gh workflow enable sync-go2shell.yml -R solarhell/homebrew-tap
+```
+
+Manual runs keep working while the schedule is disabled.
+
 Every push and pull request runs `brew style`, `brew audit` (both architectures),
 and a consistency check on `cask_renames.json`. To run the same checks locally:
 
