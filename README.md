@@ -50,6 +50,10 @@ To sync right after a release instead of waiting for the next run:
 gh workflow run sync-go2shell.yml -R solarhell/homebrew-tap
 ```
 
+Add `-f force=true` to run the full update path (Homebrew setup, checks and a
+push dry-run) even when the cask is already current — useful for verifying the
+workflow itself.
+
 Every push and pull request runs `brew style`, `brew audit` (both architectures),
 and a consistency check on `cask_renames.json`. To run the same checks locally:
 

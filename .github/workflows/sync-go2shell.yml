@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "版本相同也走完整更新流程（检查 + 推送凭据 dry-run），用于验证 workflow"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -43,6 +48,7 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
         run: |
           set -euo pipefail
 
@@ -57,7 +63,9 @@ jobs:
           echo "Latest release: $LATEST, cask: $CURRENT"
 
           NEWEST=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
-          if [[ "$LATEST" == "$CURRENT" || "$NEWEST" != "$LATEST" ]]; then
+          if [[ "$FORCE" == "true" ]]; then
+            echo "::notice::force=true, running the full update path for ${LATEST}"
+          elif [[ "$LATEST" == "$CURRENT" || "$NEWEST" != "$LATEST" ]]; then
             echo "Cask is up to date"
             echo "update=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -94,7 +102,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      # 不单独 actions/checkout：本仓库是 tap，setup-homebrew 会清空工作目录、自行拉取并
+      # checkout 默认分支（之前的改动和 checkout 保存的凭据都会丢失）。
+      # token 会写入全局 git 配置，供最后一步 git push 认证。
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@1f8e202ffddf94def7f42f6fa3a482e821489f9c # 2026.07.10.1
+        with:
+          token: ${{ github.token }}
 
       - name: Rewrite version and checksums
         env:
@@ -126,17 +140,6 @@ jobs:
           git diff
 
       # GITHUB_TOKEN 的推送不会触发 ci.yml，所以与 CI 相同的检查在推送前跑完
-      - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@1f8e202ffddf94def7f42f6fa3a482e821489f9c # 2026.07.10.1
-
-      - name: Register this checkout as solarhell/tap
-        run: |
-          set -euo pipefail
-          TAP_DIR="$(brew --repository)/Library/Taps/solarhell/homebrew-tap"
-          mkdir -p "$(dirname "$TAP_DIR")"
-          rm -rf "$TAP_DIR"
-          ln -s "$GITHUB_WORKSPACE" "$TAP_DIR"
-
       - name: Validate cask_renames.json
         run: python3 .github/scripts/validate_renames.py
 
@@ -156,6 +159,12 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- "$CASK"; then
+            # 只会在 force 运行时出现：没有改动，用 dry-run 验证推送凭据可用
+            echo "Cask unchanged, verifying push credentials only"
+            git push --dry-run origin HEAD
+            exit 0
+          fi
           git add "$CASK"
           git commit -m "Update go2shell to v${VERSION}"
-          git push
+          git push origin HEAD
