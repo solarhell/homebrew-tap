@@ -1,5 +1,8 @@
 # solarhell/homebrew-tap
 
+[![CI](https://github.com/solarhell/homebrew-tap/actions/workflows/ci.yml/badge.svg)](https://github.com/solarhell/homebrew-tap/actions/workflows/ci.yml)
+[![Sync go2shell](https://github.com/solarhell/homebrew-tap/actions/workflows/sync-go2shell.yml/badge.svg)](https://github.com/solarhell/homebrew-tap/actions/workflows/sync-go2shell.yml)
+
 Homebrew tap for [solarhell](https://github.com/solarhell) projects.
 
 ## Usage
@@ -44,7 +47,9 @@ edit here is preserved. It runs the same checks as CI before pushing, and needs
 no stored credentials: public releases are read anonymously and the commit is
 pushed with this repository's own `GITHUB_TOKEN`.
 
-To sync right after a release instead of waiting for the next run:
+To sync right after a release instead of waiting for the next run, click the
+**Sync go2shell** badge above and use **Run workflow** (repository write access
+required), or run:
 
 ```sh
 gh workflow run sync-go2shell.yml -R solarhell/homebrew-tap
