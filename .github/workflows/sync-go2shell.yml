@@ -37,7 +37,7 @@ jobs:
       sha_arm: ${{ steps.check.outputs.sha_arm }}
       sha_intel: ${{ steps.check.outputs.sha_intel }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Keep schedule alive
         env:

@@ -15,7 +15,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Check out tap
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Homebrew
         # Pinned as required upstream: the master branch is deprecated and will
